@@ -80,6 +80,19 @@ public class XmlStreamWriterTest extends TestCase {
         checkXmlContent(xml, "UTF-8", null);
     }
 
+    /**
+     * A prolog made of repeated, incomplete "xml" declarations must not make
+     * the encoding detection consume excessive CPU (CVE-2024-47554).
+     */
+    public void testCraftedXmlProlog() throws IOException {
+        StringBuffer prolog = new StringBuffer();
+        for (int i = 0; i < 140; i++) {
+            prolog.append("<?xml version=\"1.0\" encoding=");
+        }
+        String xml = prolog + "?>\n<text>" + TEXT_UNICODE + "</text>";
+        checkXmlContent(xml, "UTF-8", null);
+    }
+
     public void testEmpty() throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         XmlStreamWriter writer = new XmlStreamWriter(out);

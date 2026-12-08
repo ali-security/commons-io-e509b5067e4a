@@ -25,6 +25,7 @@ import java.io.Writer;
 import java.text.MessageFormat;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
 
 import org.apache.commons.io.IOUtils;
 
@@ -34,6 +35,8 @@ import junit.framework.TestCase;
  * @author Alejandro Abdelnur
  */
 public class XmlStreamReaderTest extends TestCase {
+    private static final String XML7 = "xml-prolog-encoding-no-version";
+    private static final String XML6 = "xml-prolog-encoding-new-line";
     private static final String XML5 = "xml-prolog-encoding-spaced-single-quotes";
     private static final String XML4 = "xml-prolog-encoding-single-quotes";
     private static final String XML3 = "xml-prolog-encoding-double-quotes";
@@ -58,6 +61,14 @@ public class XmlStreamReaderTest extends TestCase {
         assertEquals(xmlReader.getEncoding(), encoding);
 
         is = getXmlStream("no-bom", XML5, encoding, encoding);
+        xmlReader = new XmlStreamReader(is);
+        assertEquals(xmlReader.getEncoding(), encoding);
+
+        is = getXmlStream("no-bom", XML6, encoding, encoding);
+        xmlReader = new XmlStreamReader(is);
+        assertEquals(xmlReader.getEncoding(), encoding);
+
+        is = getXmlStream("no-bom", XML7, encoding, encoding);
         xmlReader = new XmlStreamReader(is);
         assertEquals(xmlReader.getEncoding(), encoding);
     }
@@ -312,6 +323,92 @@ public class XmlStreamReaderTest extends TestCase {
         assertEquals(xmlReader.getEncoding(), "UTF-8");
     }
 
+    /**
+     * A prolog made of repeated, incomplete "xml" declarations must not make
+     * the encoding detection consume excessive CPU (CVE-2024-47554).
+     */
+    public void testRawCraftedProlog() throws Exception {
+        StringBuffer prolog = new StringBuffer();
+        for (int i = 0; i < 140; i++) {
+            prolog.append("<?xml version=\"1.0\" encoding=");
+        }
+        String xml = prolog + "?>\n<root/>";
+        InputStream is = new ByteArrayInputStream(xml.getBytes("UTF-8"));
+        XmlStreamReader xmlReader = new XmlStreamReader(is);
+        assertEquals("UTF-8", xmlReader.getEncoding());
+        xmlReader.close();
+    }
+
+    /**
+     * Matching {@link XmlStreamReader#ENCODING_PATTERN} must take time linear
+     * in the input length, whatever the input (CVE-2024-47554).
+     */
+    public void testEncodingPatternLinearMatching() {
+        StringBuffer sb = new StringBuffer();
+        for (int i = 0; i < 2000; i++) {
+            sb.append("<?xml version=\"1.0\" encoding=");
+        }
+        assertLinearNoMatch(sb.toString());
+
+        sb = new StringBuffer();
+        for (int i = 0; i < 5000; i++) {
+            sb.append("<?xml");
+        }
+        assertLinearNoMatch(sb.toString());
+
+        sb = new StringBuffer();
+        for (int i = 0; i < 10000; i++) {
+            sb.append("<?xml \n");
+        }
+        assertLinearNoMatch(sb.toString());
+
+        sb = new StringBuffer("<?xml version=\"1.0\" encoding=\"");
+        for (int i = 0; i < 50000; i++) {
+            sb.append('A');
+        }
+        assertLinearNoMatch(sb.toString());
+    }
+
+    private static void assertLinearNoMatch(String input) {
+        CountingCharSequence seq = new CountingCharSequence(input);
+        Matcher m = XmlStreamReader.ENCODING_PATTERN.matcher(seq);
+        assertFalse("Unexpected match", m.find());
+        long maxReads = 20L * input.length();
+        assertTrue("ENCODING_PATTERN read " + seq.reads + " chars for an input of "
+                + input.length() + " chars", seq.reads <= maxReads);
+    }
+
+    /**
+     * CharSequence counting the characters read by the regular expression
+     * engine, to measure the matching cost independently of the machine speed.
+     */
+    private static class CountingCharSequence implements CharSequence {
+        private final String delegate;
+        private long reads;
+
+        CountingCharSequence(String delegate) {
+            this.delegate = delegate;
+        }
+
+        public char charAt(int index) {
+            reads++;
+            return delegate.charAt(index);
+        }
+
+        public int length() {
+            return delegate.length();
+        }
+
+        public CharSequence subSequence(int start, int end) {
+            return delegate.subSequence(start, end);
+        }
+
+        @Override
+        public String toString() {
+            return delegate;
+        }
+    }
+
     // XML Stream generator
 
     private static final int[] NO_BOM_BYTES = {};
@@ -333,6 +430,13 @@ public class XmlStreamReaderTest extends TestCase {
             "<root>{2}</root>");
     private static final MessageFormat XML_WITH_PROLOG = new MessageFormat(
             "<?xml version=\"1.0\"?>\n<root>{2}</root>");
+
+    private static final MessageFormat XML_WITH_PROLOG_AND_ENCODING_NEW_LINES = new MessageFormat(
+            "<?xml\nversion\n=\n\"1.0\"\nencoding\n=\n\"{1}\"\n?>\n<root>{2}</root>");
+
+    private static final MessageFormat XML_EXTERNAL_PARSED_ENTITY_NO_VERSION = new MessageFormat(
+            "<?xml\nencoding\n=\n\"{1}\"\n?>\n<root>{2}</root>");
+
     private static final MessageFormat XML_WITH_PROLOG_AND_ENCODING_DOUBLE_QUOTES = new MessageFormat(
             "<?xml version=\"1.0\" encoding=\"{1}\"?>\n<root>{2}</root>");
     private static final MessageFormat XML_WITH_PROLOG_AND_ENCODING_SINGLE_QUOTES = new MessageFormat(
@@ -351,6 +455,8 @@ public class XmlStreamReaderTest extends TestCase {
         XMLs.put(XML3, XML_WITH_PROLOG_AND_ENCODING_DOUBLE_QUOTES);
         XMLs.put(XML4, XML_WITH_PROLOG_AND_ENCODING_SINGLE_QUOTES);
         XMLs.put(XML5, XML_WITH_PROLOG_AND_ENCODING_SPACED_SINGLE_QUOTES);
+        XMLs.put(XML6, XML_WITH_PROLOG_AND_ENCODING_NEW_LINES);
+        XMLs.put(XML7, XML_EXTERNAL_PARSED_ENTITY_NO_VERSION);
     }
 
     /**
